@@ -4,9 +4,13 @@
     python bench.py
 """
 
+import sys
 import time
 
 from env import CelesteEnv, RIGHT
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 CALLS = 200
 

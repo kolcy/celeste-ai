@@ -2,14 +2,17 @@ using System;
 using System.Threading;
 using Celeste;
 using Celeste.Mod;
+using Microsoft.Xna.Framework;
 
 namespace CelesteAI
 {
     /// <summary>
-    /// mod 入口。职责只有三件：
-    /// 1. 装配 Session / InputInjector / GameServer
-    /// 2. 挂 Player.Update 的钩子，做「等待指令 → 执行指令 → 记录快照」的循环
-    /// 3. 处理重开房间
+    /// mod 入口。
+    ///
+    /// 钩子挂在 Level.Update 上而不是 Player.Update：
+    /// 1. Level.Update 每帧都会跑，角色死亡/重生期间也跑，帧计数不会断
+    /// 2. 重开房间（Reload）会替换所有实体，如果在实体遍历途中调用会抛
+    ///    "Collection was modified"，而 Level.Update 开头是安全的调用点
     /// </summary>
     public class CelesteAIModule : EverestModule
     {
@@ -20,6 +23,13 @@ namespace CelesteAI
         private GameServer _server;
         private bool _frozenLastFrame;
 
+        // 房间的初始重生点。蔚蓝会把「最后一次站过的安全地面」写进
+        // Session.RespawnPoint，所以 reload 前必须把它还原，否则每次
+        // 重开的起点都会漂移到上一局结束的位置。
+        private string _anchorRoom = "";
+        private Vector2 _anchor;
+        private bool _hasAnchor;
+
         public CelesteAIModule()
         {
             Instance = this;
@@ -27,7 +37,7 @@ namespace CelesteAI
 
         public override void Load()
         {
-            On.Celeste.Player.Update += Player_Update;
+            On.Celeste.Level.Update += Level_Update;
             _server = new GameServer(_session);
             _server.Start();
             Logger.Log(LogLevel.Info, "CelesteAI", "module loaded");
@@ -35,14 +45,15 @@ namespace CelesteAI
 
         public override void Unload()
         {
-            On.Celeste.Player.Update -= Player_Update;
+            On.Celeste.Level.Update -= Level_Update;
             _server?.Stop();
             _injector.Detach();
         }
 
-        private void Player_Update(On.Celeste.Player.orig_Update orig, Player self)
+        private void Level_Update(On.Celeste.Level.orig_Update orig, Level self)
         {
             _injector.AttachIfNeeded();
+            CaptureAnchor(self);
 
             Session session = _session;
 
@@ -54,7 +65,8 @@ namespace CelesteAI
                 {
                     session.ResetRequested = false;
                     ReloadRoom(self);
-                    return; // 场景已重建，self 已经失效，不能再往下走
+                    ArmOneFrame(session);
+                    return; // 这一帧的实体已经被替换，不再跑原逻辑
                 }
 
                 int action;
@@ -70,34 +82,51 @@ namespace CelesteAI
             }
             else if (_frozenLastFrame)
             {
-                // 客户端断开：松开所有虚拟按键，把控制权还给键盘
+                // 客户端断开：松开虚拟按键，把控制权还给键盘
                 _injector.Release();
                 _frozenLastFrame = false;
             }
 
             orig(self);
 
-            Level level = self.Scene as Level;
+            PublishSnapshot(self);
+        }
+
+        private void PublishSnapshot(Level level)
+        {
+            Player player = level.Tracker.GetEntity<Player>();
+            Session session = _session;
 
             lock (session.Gate)
             {
                 session.Frame++;
-                session.X = self.Position.X;
-                session.Y = self.Position.Y;
-                session.Vx = self.Speed.X;
-                session.Vy = self.Speed.Y;
-                session.State = self.StateMachine.State;
-                session.Dashes = self.Dashes;
-                session.Dead = self.Dead;
-                session.OnGround = self.OnSafeGround;
-                session.Room = level?.Session?.Level ?? "";
+
+                if (player != null)
+                {
+                    session.X = player.Position.X;
+                    session.Y = player.Position.Y;
+                    session.Vx = player.Speed.X;
+                    session.Vy = player.Speed.Y;
+                    session.State = player.StateMachine.State;
+                    session.Dashes = player.Dashes;
+                    session.Dead = player.Dead;
+                    session.OnGround = player.OnSafeGround;
+                }
+                else
+                {
+                    session.Dead = true;
+                    session.OnGround = false;
+                    session.State = -1;
+                }
+
+                session.Room = level.Session?.Level ?? "";
                 Monitor.PulseAll(session.Gate);
             }
         }
 
         /// <summary>
-        /// 没有指令时把游戏线程挂起，让「游戏时间」完全由 Python 决定。
-        /// 5 秒收不到指令就自动恢复自由运行，避免客户端异常退出后游戏永久卡死。
+        /// 没有指令时挂起游戏线程，让游戏时间完全由客户端决定。
+        /// 5 秒收不到指令自动恢复自由运行，避免客户端异常退出后游戏永久卡死。
         /// </summary>
         private static void WaitForCommand(Session session)
         {
@@ -116,22 +145,55 @@ namespace CelesteAI
             }
         }
 
-        private void ReloadRoom(Player self)
+        private void ReloadRoom(Level level)
         {
             try
             {
-                Level level = self.Scene as Level;
-                level?.Reload();
+                // 把重生点还原成进房间时的位置，否则起点会漂移
+                if (_hasAnchor && level.Session != null)
+                    level.Session.RespawnPoint = _anchor;
+
+                level.Reload();
+                Logger.Log(LogLevel.Info, "CelesteAI", "room reloaded");
             }
             catch (Exception e)
             {
                 Logger.Log(LogLevel.Error, "CelesteAI", "reload failed: " + e.Message);
+            }
+        }
 
-                lock (_session.Gate)
-                {
-                    _session.HasPending = false;
-                    _session.ResetRequested = false;
-                }
+        /// <summary>进入新房间时记录初始重生点，作为之后每次 reset 的固定起点。</summary>
+        private void CaptureAnchor(Level level)
+        {
+            // CelesteAI.Session 与 Celeste.Session 同名，这里必须写全名
+            Celeste.Session gameSession = level.Session;
+            if (gameSession == null || gameSession.Level == _anchorRoom)
+                return;
+
+            _anchorRoom = gameSession.Level;
+
+            if (gameSession.RespawnPoint.HasValue)
+            {
+                _anchor = gameSession.RespawnPoint.Value;
+                _hasAnchor = true;
+                Logger.Log(LogLevel.Info, "CelesteAI",
+                    $"anchor for room {_anchorRoom}: ({_anchor.X},{_anchor.Y})");
+            }
+            else
+            {
+                _hasAnchor = false;
+            }
+        }
+
+        /// <summary>重开之后补一帧待执行指令，让客户端能等到帧号继续推进。</summary>
+        private static void ArmOneFrame(Session session)
+        {
+            lock (session.Gate)
+            {
+                session.PendingAction = 0;
+                session.PendingFrames = 1;
+                session.HasPending = true;
+                Monitor.PulseAll(session.Gate);
             }
         }
     }
