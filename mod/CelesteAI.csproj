@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>CelesteAI</AssemblyName>
+    <RootNamespace>CelesteAI</RootNamespace>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+
+    <!-- 你的 Celeste 安装目录。换机器只改这一行。 -->
+    <CelesteDir Condition="'$(CelesteDir)' == ''">D:\Steam\steamapps\common\Celeste</CelesteDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Private=false：这些程序集由游戏自己提供，不要复制进输出目录。 -->
+    <Reference Include="Celeste">
+      <HintPath>$(CelesteDir)\Celeste.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Celeste.Mod.mm">
+      <HintPath>$(CelesteDir)\Celeste.Mod.mm.dll</HintPath>
+      <Private>false</Private>
+      <Aliases>mm</Aliases>
+    </Reference>
+    <!-- On.Celeste.* 这些 hook 代理来自 HookGen 生成的程序集 -->
+    <Reference Include="MMHOOK_Celeste">
+      <HintPath>$(CelesteDir)\MMHOOK_Celeste.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Vector2 等基础类型在 FNA 里 -->
+    <Reference Include="FNA">
+      <HintPath>$(CelesteDir)\FNA.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- 编译完自动部署到 Mods 目录：build 即安装。只想编译不部署就加 -p:SkipDeploy=true -->
+  <Target Name="DeployToMods" AfterTargets="Build" Condition="'$(SkipDeploy)' != 'true'">
+    <PropertyGroup>
+      <ModDir>$(CelesteDir)\Mods\$(AssemblyName)</ModDir>
+    </PropertyGroup>
+    <MakeDir Directories="$(ModDir)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ModDir)" />
+    <!-- PDB 也要带上，否则附加调试器时断点绑不上（提示"符号未加载"） -->
+    <Copy SourceFiles="$(TargetDir)$(AssemblyName).pdb" DestinationFolder="$(ModDir)"
+          Condition="Exists('$(TargetDir)$(AssemblyName).pdb')" />
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\everest.yaml" DestinationFolder="$(ModDir)" />
+    <Message Text="已部署到 $(ModDir)" Importance="high" />
+  </Target>
+
+</Project>

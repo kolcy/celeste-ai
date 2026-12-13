@@ -1,0 +1,21 @@
+# 构建产物
+bin/
+obj/
+*.dll
+*.pdb
+*.deps.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+attempts.csv
+runs/
+
+# IDE
+.idea/
+*.user
+
+# 本地备份
+*.bak
+*.log
