@@ -1,50 +1,61 @@
-"""确定性测试：从同一个起点跑同一串固定动作，看结果是否完全一致。
+"""确定性测试：自动重开房间，跑同一串动作 N 次，比较整条轨迹。
 
-测试协议（顺序很重要）：
-  1. 进关卡，站着别动
-  2. 暂停菜单 → 重试本关（让角色回到出生点）
-  3. 运行本脚本
-  4. 再重试一次本关，再运行一遍
-  5. 重复三次
+不需要手动重试了——reset 已经能用。
 
-三次的 CHECKSUM 完全一致 → 确定性成立。
-CHECKSUM 覆盖了整条轨迹的每一帧坐标，任何一帧不同都会导致校验和不同。
+用法：
+    python det_test.py
+    python det_test.py --trials 5
 """
 
+import argparse
 import hashlib
+import sys
 
 from env import CelesteEnv, RIGHT, JUMP
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 # 固定动作序列：跑 60 帧 → 跳 15 帧 → 跑 60 帧
 ACTIONS = [RIGHT] * 60 + [RIGHT | JUMP] * 15 + [RIGHT] * 60
 
 
-def main():
-    env = CelesteEnv()
-
-    obs = env.obs()
-    start_frame = obs["frame"]
+def run_trial(env, actions):
+    obs = env.reset()
     start_pos = tuple(obs["pos"])
 
     trace = []
-    for action in ACTIONS:
+    for action in actions:
         obs = env.step(action)
         trace.append(f"{obs['pos'][0]:.3f},{obs['pos'][1]:.3f}")
 
-    end_frame = obs["frame"]
-    end_pos = tuple(obs["pos"])
-    end_state = obs["state"]
-
     digest = hashlib.md5("\n".join(trace).encode("utf-8")).hexdigest()[:12]
+    return start_pos, tuple(obs["pos"]), obs["frame"], digest
 
-    print(f"START     frame={start_frame}  pos=({start_pos[0]:.3f}, {start_pos[1]:.3f})")
-    print(f"END       frame={end_frame}  pos=({end_pos[0]:.3f}, {end_pos[1]:.3f})  state={end_state}")
-    print(f"CHECKSUM  {digest}")
-    print(f"轨迹点数  {len(trace)}")
-    print()
-    print("对比要点：END 的 frame 和 pos、以及 CHECKSUM，三次必须完全一样。")
 
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--trials", type=int, default=3)
+    args = ap.parse_args()
+
+    env = CelesteEnv()
+    results = [run_trial(env, ACTIONS) for _ in range(args.trials)]
     env.close()
+
+    for i, (start, end, frame, digest) in enumerate(results, 1):
+        print(f"#{i}  起点=({start[0]:.3f}, {start[1]:.3f})  "
+              f"终点=({end[0]:.3f}, {end[1]:.3f})  frame={frame}  checksum={digest}")
+
+    checksums = {r[3] for r in results}
+    starts = {r[0] for r in results}
+
+    print()
+    if len(starts) > 1:
+        print("❌ 起点就不一致：reset 没有回到同一个状态")
+    elif len(checksums) == 1:
+        print(f"✅ {args.trials} 次轨迹完全一致，确定性成立")
+    else:
+        print("❌ 起点一致但轨迹分叉：游戏中存在未被固定的随机源")
 
 
 if __name__ == "__main__":

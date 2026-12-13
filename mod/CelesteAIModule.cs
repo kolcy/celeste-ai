@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using Celeste;
 using Celeste.Mod;
+using Microsoft.Xna.Framework;
 
 namespace CelesteAI
 {
@@ -21,6 +22,13 @@ namespace CelesteAI
         private readonly InputInjector _injector = new InputInjector();
         private GameServer _server;
         private bool _frozenLastFrame;
+
+        // 房间的初始重生点。蔚蓝会把「最后一次站过的安全地面」写进
+        // Session.RespawnPoint，所以 reload 前必须把它还原，否则每次
+        // 重开的起点都会漂移到上一局结束的位置。
+        private string _anchorRoom = "";
+        private Vector2 _anchor;
+        private bool _hasAnchor;
 
         public CelesteAIModule()
         {
@@ -45,6 +53,7 @@ namespace CelesteAI
         private void Level_Update(On.Celeste.Level.orig_Update orig, Level self)
         {
             _injector.AttachIfNeeded();
+            CaptureAnchor(self);
 
             Session session = _session;
 
@@ -140,12 +149,39 @@ namespace CelesteAI
         {
             try
             {
+                // 把重生点还原成进房间时的位置，否则起点会漂移
+                if (_hasAnchor && level.Session != null)
+                    level.Session.RespawnPoint = _anchor;
+
                 level.Reload();
                 Logger.Log(LogLevel.Info, "CelesteAI", "room reloaded");
             }
             catch (Exception e)
             {
                 Logger.Log(LogLevel.Error, "CelesteAI", "reload failed: " + e.Message);
+            }
+        }
+
+        /// <summary>进入新房间时记录初始重生点，作为之后每次 reset 的固定起点。</summary>
+        private void CaptureAnchor(Level level)
+        {
+            // CelesteAI.Session 与 Celeste.Session 同名，这里必须写全名
+            Celeste.Session gameSession = level.Session;
+            if (gameSession == null || gameSession.Level == _anchorRoom)
+                return;
+
+            _anchorRoom = gameSession.Level;
+
+            if (gameSession.RespawnPoint.HasValue)
+            {
+                _anchor = gameSession.RespawnPoint.Value;
+                _hasAnchor = true;
+                Logger.Log(LogLevel.Info, "CelesteAI",
+                    $"anchor for room {_anchorRoom}: ({_anchor.X},{_anchor.Y})");
+            }
+            else
+            {
+                _hasAnchor = false;
             }
         }
 
