@@ -101,3 +101,9 @@ python run_demo.py        # 终端 2
 2. 实验框架：批量跑局、CSV 记录、曲线图
 3. 第一个能稳定过房间的 agent（搜索起步）
 4. 扩展到多房间 / boss
+
+## 开发流程
+
+`main` 受保护，禁止直接提交；改动走 `feat/` `fix/` `chore/` 分支，推送和合并由仓库所有者执行。
+
+详见 [WORKFLOW.md](WORKFLOW.md)。
